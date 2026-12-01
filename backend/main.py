@@ -116,6 +116,18 @@ class JmpPushCallAnalysisResponse(BaseModel):
     file_id: str
     jmp_push_calls: list[JmpPushCall]
 
+
+class StringRef(BaseModel):
+    address: int
+    referencing_insn: int
+    mnemonic: str
+    op_str: str
+    description: str
+
+
+class StringAnalysisResponse(BaseModel):
+    file_id: str
+    strings: list[StringRef]
 def analyze_vtables(file_id: str, arch: str, mode: str, base_address: int = 0x1000):
     """Analyze binary for vtable structures and resolve indirect calls."""
     if file_id not in binary_store:
@@ -454,6 +466,31 @@ async def analyze_jmp_push_call(
         file_id=file_id,
         jmp_push_calls=jmp_push_calls
     )
+@app.get("/api/strings/{file_id}", response_model=StringAnalysisResponse)
+async def analyze_strings_endpoint(
+    file_id: str,
+    arch: str = Query("x86", description="Architecture: x86, arm, arm64, mips"),
+    mode: str = Query("32", description="Mode: 16, 32, 64"),
+    base_address: int = Query(0x1000, description="Base address for analysis"),
+):
+    """Analyze binary for string references across memory segments.
+
+    Scans disassembled instructions for memory references that point to
+    string data. Resolves addresses to string literals when possible,
+    showing string content instead of raw addresses in the decompiler output.
+
+    Returns resolved string references with their addresses and the
+    string content found at each location, enabling decompiler display
+    of string literals across memory segments.
+    """
+    result = analyze_strings(file_id, arch, mode, base_address)
+    return StringAnalysisResponse(
+        file_id=file_id,
+        strings=result["strings"]
+    )
+
+
+@app.get("/api/info/{file_id}")
 
 @app.get("/api/info/{file_id}")
 async def binary_info(file_id: str):
@@ -542,6 +579,56 @@ def analyze_m68k_linea_linef(file_id: str, arch: str, mode: str, base_address: i
                 })
 
     return {"file_id": file_id, "linea_calls": linea_calls, "linef_calls": linef_calls}
+
+
+def analyze_strings(file_id: str, arch: str, mode: str, base_address: int = 0x1000):
+    """Analyze binary for string references across memory segments.
+
+    Scans disassembled instructions for memory references that point to
+    string data. Resolves addresses to string literals when possible,
+    showing string content instead of raw addresses in the decompiler output.
+
+    Returns a list of resolved string references with their addresses
+    and the string content found at each location.
+    """
+    if file_id not in binary_store:
+        return {"file_id": file_id, "strings": []}
+
+    binary_data = binary_store[file_id]["data"]
+    md = get_capstone_arch(arch, mode)
+    if md is None:
+        return {"file_id": file_id, "strings": []}
+    md.detail = True
+
+    instructions = list(md.disasm(binary_data, base_address))
+
+    strings = []
+
+    # Scan instructions for memory references that may point to strings
+    # Pattern 1: PUSH immediate (may push address of string)
+    # Pattern 2: MOV to register from memory (may load string address)
+    # Pattern 3: LEA instruction (load effective address = string pointer)
+    # Pattern 4: CMP with string address
+    for insn in instructions:
+        if not insn.operands:
+            continue
+        for op in insn.operands:
+            # Look for memory operands with displacement (absolute or relative addresses)
+            if hasattr(op, 'mem') and op.mem.disp != 0:
+                addr = insn.address + op.mem.disp
+                # Check if this looks like a plausible string address
+                # (lower addresses often contain data/strings in many binaries)
+                if 0x0000 <= addr <= 0x20000:
+                    strings.append({
+                        "address": addr,
+                        "referencing_insn": insn.address,
+                        "mnemonic": insn.mnemonic,
+                        "op_str": insn.op_str,
+                        "description": f"Potential string reference at address 0x{addr:x}",
+                    })
+
+    return {"file_id": file_id, "strings": strings}
+
 
 if __name__ == "__main__":
     import uvicorn

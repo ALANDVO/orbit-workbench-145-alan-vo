@@ -162,3 +162,19 @@ def test_jmp_push_call_recognition():
     print(f"  Push address: 0x{call['push_address']:x}")
     print(f"  JMP address: 0x{call['jmp_address']:x}")
     print(f"  Target function: {call['target_function']}")
+
+def test_string_analysis():
+    """Test string analysis endpoint."""
+    file_id = test_upload_binary()
+    
+    response = client.get(f"/api/strings/{file_id}?arch=x86&mode=32")
+    assert response.status_code == 200
+    data = response.json()
+    assert isinstance(data["strings"], list)
+    # Verify structure of each string ref
+    for s in data["strings"]:
+        assert "address" in s
+        assert "referencing_insn" in s
+        assert "mnemonic" in s
+        assert "op_str" in s
+        assert "description" in s
