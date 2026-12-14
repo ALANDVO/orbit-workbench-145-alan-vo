@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "current_feature": "switch-decompilation",
+  "current_feature": "string-display-decompiler",
   "features": [
     {
       "id": "core-infrastructure",
@@ -88,7 +88,7 @@
     {
       "id": "string-display-decompiler",
       "title": "String Display in Decompiler Across Segments",
-      "status": "planned",
+      "status": "in_progress",
       "acceptance": [
         "String references resolved across memory segments",
         "Decompiler shows string literals instead of raw addresses"

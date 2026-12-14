@@ -619,16 +619,59 @@ def analyze_strings(file_id: str, arch: str, mode: str, base_address: int = 0x10
                 # Check if this looks like a plausible string address
                 # (lower addresses often contain data/strings in many binaries)
                 if 0x0000 <= addr <= 0x20000:
+                    # Attempt to extract null-terminated string from memory at this address
+                    string_content = extract_string_literal(binary_data, addr)
                     strings.append({
                         "address": addr,
                         "referencing_insn": insn.address,
                         "mnemonic": insn.mnemonic,
                         "op_str": insn.op_str,
-                        "description": f"Potential string reference at address 0x{addr:x}",
+                        "description": string_content if string_content else f"Potential string reference at address 0x{addr:x}",
                     })
 
     return {"file_id": file_id, "strings": strings}
 
+
+
+
+def extract_string_literal(binary_data: bytes, addr: int, max_len: int = 256) -> str | None:
+    """Extract a null-terminated string literal from binary data at the given address.
+
+    Scans forward from addr looking for a null byte (0x00) delimiter,
+    returning the decoded string if found within max_len bytes.
+    Returns None if no valid string is found.
+    """
+    # Clamp to binary bounds
+    end = min(addr + max_len, len(binary_data))
+    start = max(0, addr)
+
+    if start >= end:
+        return None
+
+    # Extract the byte range
+    segment = binary_data[start:end]
+
+    # Find null terminator
+    null_idx = segment.find(b'\x00')
+    if null_idx < 0:
+        # No null terminator found; try to read readable ASCII range
+        # Stop at non-printable bytes outside printable ASCII range
+        try:
+            text = segment.decode('ascii', errors='replace')
+            # Filter to only printable ASCII (32-126) plus space
+            readable = ''.join(c for c in text if 32 <= ord(c) <= 126)
+            if len(readable.strip()) > 0:
+                return readable.strip()[:max_len]
+        except Exception:
+            pass
+        return None
+
+    # Found null terminator - extract string before it
+    string_bytes = segment[:null_idx]
+    try:
+        return string_bytes.decode('ascii', errors='replace')[:max_len]
+    except Exception:
+        return None
 
 if __name__ == "__main__":
     import uvicorn

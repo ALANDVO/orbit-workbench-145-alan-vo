@@ -4,7 +4,7 @@ Each round completes one feature or repair. Future items are planned, not implem
 
 ## Current round
 
-switch-decompilation
+string-display-decompiler
 
 ## Roadmap
 
@@ -69,7 +69,7 @@ Acceptance:
 
 ### string-display-decompiler — String Display in Decompiler Across Segments
 
-Status: planned
+Status: in_progress
 
 Acceptance:
 - String references resolved across memory segments
