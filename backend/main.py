@@ -616,12 +616,10 @@ def analyze_strings(file_id: str, arch: str, mode: str, base_address: int = 0x10
             # Look for memory operands with displacement (absolute or relative addresses)
             if hasattr(op, 'mem') and op.mem.disp != 0:
                 addr = insn.address + op.mem.disp
-                # Check if this looks like a plausible string address
-                # (lower addresses often contain data/strings in many binaries)
-                if 0x0000 <= addr <= 0x20000:
-                    # Attempt to extract null-terminated string from memory at this address
-                    string_content = extract_string_literal(binary_data, addr)
-                    strings.append({
+                # Extract string from any address in the binary
+                # (strings can be in any segment, not just low addresses)
+                string_content = extract_string_literal(binary_data, addr)
+                strings.append({
                         "address": addr,
                         "referencing_insn": insn.address,
                         "mnemonic": insn.mnemonic,
