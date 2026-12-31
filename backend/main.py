@@ -603,32 +603,83 @@ def analyze_strings(file_id: str, arch: str, mode: str, base_address: int = 0x10
     instructions = list(md.disasm(binary_data, base_address))
 
     strings = []
+    seen_addresses = set()
 
     # Scan instructions for memory references that may point to strings
-    # Pattern 1: PUSH immediate (may push address of string)
-    # Pattern 2: MOV to register from memory (may load string address)
-    # Pattern 3: LEA instruction (load effective address = string pointer)
-    # Pattern 4: CMP with string address
+    # Pattern 1: Memory operand with displacement (absolute or relative addresses)
+    # Pattern 2: PUSH immediate (may push address of string)
+    # Pattern 3: MOV to register from memory (may load string address)
+    # Pattern 4: LEA instruction (load effective address = string pointer)
+    # Pattern 5: CMP with string address
+    # Pattern 6: Direct address in instruction operand
     for insn in instructions:
         if not insn.operands:
             continue
+        
+        # Pattern: LEA - load effective address
+        if insn.mnemonic.upper().startswith('LEA'):
+            for op in insn.operands:
+                if hasattr(op, 'mem') and op.mem.disp != 0:
+                    addr = insn.address + op.mem.disp
+                    string_content = extract_string_literal(binary_data, addr)
+                    if string_content and addr not in seen_addresses:
+                        seen_addresses.add(addr)
+                        strings.append({
+                            "address": addr,
+                            "referencing_insn": insn.address,
+                            "mnemonic": insn.mnemonic,
+                            "op_str": insn.op_str,
+                            "description": string_content,
+                        })
+                    continue
+        
+        # Pattern: Memory operand with displacement
         for op in insn.operands:
-            # Look for memory operands with displacement (absolute or relative addresses)
             if hasattr(op, 'mem') and op.mem.disp != 0:
                 addr = insn.address + op.mem.disp
-                # Extract string from any address in the binary
-                # (strings can be in any segment, not just low addresses)
                 string_content = extract_string_literal(binary_data, addr)
-                strings.append({
+                if string_content and addr not in seen_addresses:
+                    seen_addresses.add(addr)
+                    strings.append({
                         "address": addr,
                         "referencing_insn": insn.address,
                         "mnemonic": insn.mnemonic,
                         "op_str": insn.op_str,
-                        "description": string_content if string_content else f"Potential string reference at address 0x{addr:x}",
+                        "description": string_content,
                     })
-
+                continue
+        
+        # Pattern: PUSH immediate - may push string address
+        if insn.mnemonic.upper().startswith('PUSH'):
+            for op in insn.operands:
+                # Handle immediate operands
+                if hasattr(op, 'imm') and op.imm != 0:
+                    addr = insn.address + op.imm
+                    string_content = extract_string_literal(binary_data, addr)
+                    if string_content and addr not in seen_addresses:
+                        seen_addresses.add(addr)
+                        strings.append({
+                            "address": addr,
+                            "referencing_insn": insn.address,
+                            "mnemonic": insn.mnemonic,
+                            "op_str": insn.op_str,
+                            "description": string_content,
+                        })
+                # Handle memory operands
+                if hasattr(op, 'mem') and op.mem.disp != 0:
+                    addr = insn.address + op.mem.disp
+                    string_content = extract_string_literal(binary_data, addr)
+                    if string_content and addr not in seen_addresses:
+                        seen_addresses.add(addr)
+                        strings.append({
+                            "address": addr,
+                            "referencing_insn": insn.address,
+                            "mnemonic": insn.mnemonic,
+                            "op_str": insn.op_str,
+                            "description": string_content,
+                        })
+    
     return {"file_id": file_id, "strings": strings}
-
 
 
 
@@ -638,6 +689,8 @@ def extract_string_literal(binary_data: bytes, addr: int, max_len: int = 256) ->
     Scans forward from addr looking for a null byte (0x00) delimiter,
     returning the decoded string if found within max_len bytes.
     Returns None if no valid string is found.
+    Also tries to detect ASCIIZ strings that may span across what capstone
+    thinks are different boundaries.
     """
     # Clamp to binary bounds
     end = min(addr + max_len, len(binary_data))
@@ -649,28 +702,49 @@ def extract_string_literal(binary_data: bytes, addr: int, max_len: int = 256) ->
     # Extract the byte range
     segment = binary_data[start:end]
 
-    # Find null terminator
+    # Find null terminator first
     null_idx = segment.find(b'\x00')
-    if null_idx < 0:
-        # No null terminator found; try to read readable ASCII range
-        # Stop at non-printable bytes outside printable ASCII range
+    if null_idx >= 0:
+        # Found null terminator - extract string before it
+        string_bytes = segment[:null_idx]
         try:
-            text = segment.decode('ascii', errors='replace')
-            # Filter to only printable ASCII (32-126) plus space
-            readable = ''.join(c for c in text if 32 <= ord(c) <= 126)
+            return string_bytes.decode('ascii', errors='replace')[:max_len]
+        except Exception:
+            return None
+
+    # No null terminator found - try to read readable ASCII range
+    # Stop at non-printable bytes outside printable ASCII range (32-126)
+    try:
+        text = segment.decode('ascii', errors='replace')
+        # Filter to only printable ASCII (32-126) plus space and common delimiters
+        readable = ''.join(c for c in text if 32 <= ord(c) <= 126)
+        if len(readable.strip()) > 0:
+            # Return the readable portion, truncating at max_len
+            return readable.strip()[:max_len]
+    except Exception:
+        pass
+    
+    # Try UTF-16 LE BOM detection for modern strings
+    if len(segment) >= 2 and segment[0] == 0xFF and segment[1] == 0xFE:
+        # UTF-16 LE with BOM
+        try:
+            text = segment[2:].decode('utf-16-le', errors='replace')
+            readable = ''.join(c for c in text if c.isprintable() or c in '\n\r\t')
             if len(readable.strip()) > 0:
                 return readable.strip()[:max_len]
         except Exception:
             pass
-        return None
+    
+    # Try UTF-16 BE BOM detection
+    if len(segment) >= 2 and segment[0] == 0xFE and segment[1] == 0xFF:
+        # UTF-16 BE with BOM
+        try:
+            text = segment[2:].decode('utf-16-be', errors='replace')
+            readable = ''.join(c for c in text if c.isprintable() or c in '\n\r\t')
+            if len(readable.strip()) > 0:
+                return readable.strip()[:max_len]
+        except Exception:
+            pass
+    
+    return None
 
-    # Found null terminator - extract string before it
-    string_bytes = segment[:null_idx]
-    try:
-        return string_bytes.decode('ascii', errors='replace')[:max_len]
-    except Exception:
-        return None
-
-if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
